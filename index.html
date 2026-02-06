@@ -120,6 +120,7 @@
       <option value="oval">Oval</option>
       <option value="figure8">Figure 8</option>
       <option value="monaco">Monaco</option>
+      <option value="serpentine">Serpentine</option>
     </select>
   </div>
   <div class="controls">
@@ -150,6 +151,7 @@ const TRACKS = {
   oval: { width: 40, height: 28, laps: 1, build: buildOval },
   figure8: { width: 44, height: 32, laps: 1, build: buildFigure8 },
   monaco: { width: 48, height: 34, laps: 1, build: buildMonaco },
+  serpentine: { width: 40, height: 30, laps: 1, build: buildSerpentine },
 };
 
 let grid, startCells, finishCells, trackDir;
@@ -304,6 +306,63 @@ function buildMonaco() {
   const start = [], finish = [];
   const fx = 25;
   for (let y = 24; y <= 30; y++) {
+    if (g[y][fx]) finish.push({ x: fx, y });
+    if (g[y][fx + 1]) start.push({ x: fx + 1, y });
+  }
+
+  return { grid: g, start, finish, dir: { x: 1, y: 0 } };
+}
+
+function buildSerpentine() {
+  const w = 40, h = 30;
+  const g = makeGrid(w, h);
+
+  // Three wide horizontal straights connected by hairpin turns
+  // Track width is 6 cells for beginner-friendliness
+
+  // Top straight: rows 2-7, cols 4-35 (moving right)
+  fillTrackRect(g, 4, 2, 35, 7);
+
+  // Right hairpin: rows 7-14, cols 30-35 (connecting top to middle)
+  fillTrackRect(g, 30, 7, 35, 14);
+
+  // Middle straight: rows 9-14, cols 4-35 (moving left)
+  fillTrackRect(g, 4, 9, 35, 14);
+
+  // Left hairpin: rows 14-21, cols 4-9 (connecting middle to bottom)
+  fillTrackRect(g, 4, 14, 9, 21);
+
+  // Bottom straight: rows 16-21, cols 4-35 (moving right)
+  fillTrackRect(g, 4, 16, 35, 21);
+
+  // Right hairpin: rows 21-27, cols 30-35 (connecting bottom to final straight)
+  fillTrackRect(g, 30, 21, 35, 27);
+
+  // Final straight: rows 22-27, cols 4-35 (moving left toward finish)
+  fillTrackRect(g, 4, 22, 35, 27);
+
+  // Cut outer corners for smoother turns
+  // Top-left corner
+  for (let i = 0; i < 2; i++)
+    for (let j = 0; j < 2 - i; j++)
+      g[2 + j][4 + i] = 0;
+  // Top-right corner
+  for (let i = 0; i < 2; i++)
+    for (let j = 0; j < 2 - i; j++)
+      g[2 + j][35 - i] = 0;
+  // Bottom-left corner
+  for (let i = 0; i < 2; i++)
+    for (let j = 0; j < 2 - i; j++)
+      g[27 - j][4 + i] = 0;
+  // Bottom-right corner
+  for (let i = 0; i < 2; i++)
+    for (let j = 0; j < 2 - i; j++)
+      g[27 - j][35 - i] = 0;
+
+  // Start/finish line on the top straight (vertical line)
+  const start = [], finish = [];
+  const fx = 18;
+  for (let y = 2; y <= 7; y++) {
     if (g[y][fx]) finish.push({ x: fx, y });
     if (g[y][fx + 1]) start.push({ x: fx + 1, y });
   }
