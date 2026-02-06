@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Racetrack</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    color: #e0e0e0;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    width: 100%;
+    background: #16213e;
+    border-bottom: 2px solid #0f3460;
+  }
+  header h1 {
+    font-size: 20px;
+    color: #e94560;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+  }
+  .hud {
+    display: flex;
+    gap: 20px;
+    font-size: 13px;
+  }
+  .hud span { color: #8899aa; }
+  .hud strong { color: #eee; }
+  .controls {
+    display: flex;
+    gap: 10px;
+    margin-left: auto;
+  }
+  button {
+    background: #0f3460;
+    color: #e0e0e0;
+    border: 1px solid #e94560;
+    padding: 6px 14px;
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: background 0.15s;
+  }
+  button:hover { background: #e94560; color: #fff; }
+  .track-select {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .track-select label { font-size: 12px; color: #8899aa; }
+  select {
+    background: #0f3460;
+    color: #e0e0e0;
+    border: 1px solid #e94560;
+    padding: 4px 8px;
+    font-family: inherit;
+    font-size: 12px;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  #game-container {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+  }
+  .modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.7);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+  .modal {
+    background: #16213e;
+    border: 2px solid #e94560;
+    padding: 30px 40px;
+    border-radius: 8px;
+    text-align: center;
+    max-width: 400px;
+  }
+  .modal h2 { color: #e94560; margin-bottom: 10px; font-size: 24px; }
+  .modal p { margin-bottom: 20px; font-size: 14px; line-height: 1.6; }
+  .modal .stat { color: #e94560; font-weight: bold; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Racetrack</h1>
+  <div class="hud">
+    <div><span>Turn:</span> <strong id="turn">0</strong></div>
+    <div><span>Velocity:</span> <strong id="vel">(0, 0)</strong></div>
+    <div><span>Lap:</span> <strong id="lap">0 / 1</strong></div>
+  </div>
+  <div class="track-select">
+    <label>Track:</label>
+    <select id="track-picker">
+      <option value="oval">Oval</option>
+      <option value="figure8">Figure 8</option>
+      <option value="monaco">Monaco</option>
+    </select>
+  </div>
+  <div class="controls">
+    <button id="btn-undo">Undo</button>
+    <button id="btn-reset">Reset</button>
+  </div>
+</header>
+
+<div id="game-container">
+  <canvas id="canvas"></canvas>
+</div>
+
+<div id="modal" class="modal-overlay hidden">
+  <div class="modal">
+    <h2 id="modal-title">Finished!</h2>
+    <p id="modal-body"></p>
+    <button id="modal-btn">Play Again</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const container = document.getElementById('game-container');
+
+const CELL = 24;
+const TRACKS = {
+  oval: { width: 40, height: 28, laps: 1, build: buildOval },
+  figure8: { width: 44, height: 32, laps: 1, build: buildFigure8 },
+  monaco: { width: 48, height: 34, laps: 1, build: buildMonaco },
+};
+
+let grid, startCells, finishCells, trackDir;
+let car, history, turn, lapsCompleted, finished;
+let validMoves = [];
+let hoveredMove = null;
+let currentTrack = 'oval';
+let crossedFinish = false;
+
+// --- Track builders ---
+function makeGrid(w, h) {
+  const g = [];
+  for (let y = 0; y < h; y++) {
+    g[y] = [];
+    for (let x = 0; x < w; x++) g[y][x] = 0;
+  }
+  return g;
+}
+
+function fillTrackRect(g, x1, y1, x2, y2) {
+  for (let y = y1; y <= y2; y++)
+    for (let x = x1; x <= x2; x++)
+      if (y >= 0 && y < g.length && x >= 0 && x < g[0].length)
+        g[y][x] = 1;
+}
+
+function clearRect(g, x1, y1, x2, y2) {
+  for (let y = y1; y <= y2; y++)
+    for (let x = x1; x <= x2; x++)
+      if (y >= 0 && y < g.length && x >= 0 && x < g[0].length)
+        g[y][x] = 0;
+}
+
+function buildOval() {
+  const w = 40, h = 28;
+  const g = makeGrid(w, h);
+  // Outer track
+  fillTrackRect(g, 4, 4, 35, 23);
+  // Inner grass
+  clearRect(g, 10, 9, 29, 18);
+  // Round corners (cut outer corners)
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4 - i; j++) {
+      g[4 + j][4 + i] = 0; // top-left
+      g[4 + j][35 - i] = 0; // top-right
+      g[23 - j][4 + i] = 0; // bottom-left
+      g[23 - j][35 - i] = 0; // bottom-right
+    }
+  }
+  // Round inner corners
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3 - i; j++) {
+      g[9 + j][10 + i] = 1; // top-left inner → keep as grass? No, fill back
+    }
+  }
+  // Actually let's make clean inner rounded corners by filling them back
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3 - i; j++) {
+      g[9 + j][10 + i] = 0;
+      g[9 + j][29 - i] = 0;
+      g[18 - j][10 + i] = 0;
+      g[18 - j][29 - i] = 0;
+    }
+  }
+
+  const start = [];
+  const finish = [];
+  // Start/finish line on the right straight, vertical line
+  const fx = 33;
+  for (let y = 4; y <= 23; y++) {
+    if (g[y][fx]) {
+      finish.push({ x: fx, y });
+    }
+    if (g[y][fx - 1]) {
+      start.push({ x: fx - 1, y });
+    }
+  }
+
+  return { grid: g, start, finish, dir: { x: 0, y: -1 } }; // moving up at start
+}
+
+function buildFigure8() {
+  const w = 44, h = 32;
+  const g = makeGrid(w, h);
+
+  // Left loop
+  fillTrackRect(g, 3, 4, 22, 27);
+  clearRect(g, 8, 9, 17, 22);
+  // Right loop
+  fillTrackRect(g, 21, 4, 40, 27);
+  clearRect(g, 26, 9, 35, 22);
+
+  // Cut outer corners
+  const corners = [
+    [3, 4, 1, 1], [22, 4, -1, 1], [3, 27, 1, -1], [22, 27, -1, -1],
+    [21, 4, 1, 1], [40, 4, -1, 1], [21, 27, 1, -1], [40, 27, -1, -1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    for (let i = 0; i < 3; i++)
+      for (let j = 0; j < 3 - i; j++)
+        if (g[cy + dy * j]?.[cx + dx * i] !== undefined)
+          g[cy + dy * j][cx + dx * i] = 0;
+  }
+
+  const start = [], finish = [];
+  const fx = 21;
+  for (let y = 4; y <= 27; y++) {
+    if (g[y][fx]) finish.push({ x: fx, y });
+    if (g[y][fx + 1]) start.push({ x: fx + 1, y });
+  }
+
+  return { grid: g, start, finish, dir: { x: 0, y: -1 } };
+}
+
+function buildMonaco() {
+  const w = 48, h = 34;
+  const g = makeGrid(w, h);
+
+  // Main circuit — a winding path
+  // Bottom straight
+  fillTrackRect(g, 4, 24, 43, 30);
+  clearRect(g, 9, 27, 38, 28);
+  // Right side up
+  fillTrackRect(g, 37, 4, 43, 30);
+  clearRect(g, 39, 9, 41, 24);
+  // Top straight
+  fillTrackRect(g, 4, 4, 43, 10);
+  clearRect(g, 9, 7, 38, 8);
+  // Left side down (partial)
+  fillTrackRect(g, 4, 4, 10, 18);
+  clearRect(g, 7, 7, 8, 15);
+  // Chicane in middle
+  fillTrackRect(g, 4, 15, 20, 24);
+  clearRect(g, 7, 18, 17, 21);
+  // Connection
+  fillTrackRect(g, 17, 10, 23, 18);
+  clearRect(g, 19, 12, 21, 16);
+  // Extra passage
+  fillTrackRect(g, 20, 15, 37, 21);
+  clearRect(g, 23, 17, 34, 19);
+
+  // Cut some corners
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3 - i; j++) {
+      g[4 + j][4 + i] = 0;
+      g[4 + j][43 - i] = 0;
+      g[30 - j][4 + i] = 0;
+      g[30 - j][43 - i] = 0;
+    }
+  }
+
+  const start = [], finish = [];
+  const fx = 25;
+  for (let y = 24; y <= 30; y++) {
+    if (g[y][fx]) finish.push({ x: fx, y });
+    if (g[y][fx + 1]) start.push({ x: fx + 1, y });
+  }
+
+  return { grid: g, start, finish, dir: { x: 1, y: 0 } };
+}
+
+// --- Game logic ---
+function initGame() {
+  const def = TRACKS[currentTrack];
+  const built = def.build();
+  grid = built.grid;
+  startCells = built.start;
+  finishCells = built.finish;
+  trackDir = built.dir;
+
+  const mid = startCells[Math.floor(startCells.length / 2)];
+  car = { x: mid.x, y: mid.y, vx: 0, vy: 0 };
+  history = [];
+  turn = 0;
+  lapsCompleted = 0;
+  finished = false;
+  crossedFinish = false;
+
+  computeValidMoves();
+  resize();
+  render();
+  updateHUD();
+  document.getElementById('modal').classList.add('hidden');
+}
+
+function computeValidMoves() {
+  validMoves = [];
+  if (finished) return;
+  for (let dvx = -1; dvx <= 1; dvx++) {
+    for (let dvy = -1; dvy <= 1; dvy++) {
+      const nvx = car.vx + dvx;
+      const nvy = car.vy + dvy;
+      const nx = car.x + nvx;
+      const ny = car.y + nvy;
+      if (isValidMove(car.x, car.y, nx, ny)) {
+        validMoves.push({ x: nx, y: ny, vx: nvx, vy: nvy });
+      }
+    }
+  }
+}
+
+function isValidMove(x1, y1, x2, y2) {
+  // Check destination is on track
+  if (!isOnTrack(x2, y2)) return false;
+  // Check path doesn't cross off-track (Bresenham)
+  const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
+  if (steps === 0) return true;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const cx = Math.round(x1 + (x2 - x1) * t);
+    const cy = Math.round(y1 + (y2 - y1) * t);
+    if (!isOnTrack(cx, cy)) return false;
+  }
+  return true;
+}
+
+function isOnTrack(x, y) {
+  if (y < 0 || y >= grid.length || x < 0 || x >= grid[0].length) return false;
+  return grid[y][x] === 1;
+}
+
+function makeMove(move) {
+  history.push({ x: car.x, y: car.y, vx: car.vx, vy: car.vy, crossedFinish });
+
+  // Check if we cross the finish line
+  const prevOnFinish = finishCells.some(f => f.x === car.x && f.y === car.y);
+  const nextOnFinish = finishCells.some(f => f.x === move.x && f.y === move.y);
+  const crossesFinishLine = checkLineCrossing(car.x, car.y, move.x, move.y);
+
+  car.x = move.x;
+  car.y = move.y;
+  car.vx = move.vx;
+  car.vy = move.vy;
+  turn++;
+
+  if (crossesFinishLine && turn > 3) {
+    // Check direction is correct
+    const dot = (move.x - history[history.length - 1].x) * trackDir.x +
+                (move.y - history[history.length - 1].y) * trackDir.y;
+    if (dot >= 0 && crossedFinish) {
+      lapsCompleted++;
+      crossedFinish = false;
+      if (lapsCompleted >= TRACKS[currentTrack].laps) {
+        finished = true;
+        showFinish();
+      }
+    }
+  }
+
+  // Mark that we've been away from finish
+  if (!finishCells.some(f => f.x === car.x && f.y === car.y) && turn > 2) {
+    crossedFinish = true;
+  }
+
+  computeValidMoves();
+
+  if (!finished && validMoves.length === 0) {
+    finished = true;
+    showCrash();
+  }
+
+  render();
+  updateHUD();
+}
+
+function checkLineCrossing(x1, y1, x2, y2) {
+  // Check if the movement line crosses any finish cell
+  const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1), 1);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const cx = Math.round(x1 + (x2 - x1) * t);
+    const cy = Math.round(y1 + (y2 - y1) * t);
+    if (finishCells.some(f => f.x === cx && f.y === cy)) return true;
+  }
+  return false;
+}
+
+function undo() {
+  if (history.length === 0 || finished) return;
+  const prev = history.pop();
+  car.x = prev.x;
+  car.y = prev.y;
+  car.vx = prev.vx;
+  car.vy = prev.vy;
+  crossedFinish = prev.crossedFinish;
+  turn--;
+  computeValidMoves();
+  render();
+  updateHUD();
+}
+
+function updateHUD() {
+  document.getElementById('turn').textContent = turn;
+  document.getElementById('vel').textContent = `(${car.vx}, ${car.vy})`;
+  document.getElementById('lap').textContent = `${lapsCompleted} / ${TRACKS[currentTrack].laps}`;
+}
+
+function showFinish() {
+  const m = document.getElementById('modal');
+  document.getElementById('modal-title').textContent = 'Finished!';
+  document.getElementById('modal-body').innerHTML =
+    `You completed the race in <span class="stat">${turn} turns</span>.<br>Track: ${currentTrack}`;
+  m.classList.remove('hidden');
+}
+
+function showCrash() {
+  const m = document.getElementById('modal');
+  document.getElementById('modal-title').textContent = 'Crashed!';
+  document.getElementById('modal-body').innerHTML =
+    `No valid moves — you crashed after <span class="stat">${turn} turns</span>.<br>Try a different line!`;
+  m.classList.remove('hidden');
+}
+
+// --- Rendering ---
+function resize() {
+  const gw = grid[0].length * CELL;
+  const gh = grid.length * CELL;
+  const maxW = container.clientWidth - 40;
+  const maxH = container.clientHeight - 40;
+  const scale = Math.min(1, maxW / gw, maxH / gh);
+  canvas.width = gw;
+  canvas.height = gh;
+  canvas.style.width = (gw * scale) + 'px';
+  canvas.style.height = (gh * scale) + 'px';
+}
+
+function render() {
+  const w = grid[0].length;
+  const h = grid.length;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Draw grid
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (grid[y][x]) {
+        ctx.fillStyle = '#2d2d44';
+      } else {
+        ctx.fillStyle = '#1a3a1a';
+      }
+      ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+
+      // Grid lines
+      if (grid[y][x]) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.strokeRect(x * CELL, y * CELL, CELL, CELL);
+      }
+    }
+  }
+
+  // Draw finish line
+  for (const f of finishCells) {
+    const checkSize = CELL / 3;
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) {
+        ctx.fillStyle = (i + j) % 2 === 0 ? '#ffffff' : '#111111';
+        ctx.fillRect(f.x * CELL + i * checkSize, f.y * CELL + j * checkSize, checkSize, checkSize);
+      }
+    }
+  }
+
+  // Draw trail
+  if (history.length > 0) {
+    ctx.strokeStyle = 'rgba(233, 69, 96, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(history[0].x * CELL + CELL / 2, history[0].y * CELL + CELL / 2);
+    for (let i = 1; i < history.length; i++) {
+      ctx.lineTo(history[i].x * CELL + CELL / 2, history[i].y * CELL + CELL / 2);
+    }
+    ctx.lineTo(car.x * CELL + CELL / 2, car.y * CELL + CELL / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Trail dots
+    for (let i = 0; i < history.length; i++) {
+      ctx.fillStyle = 'rgba(233, 69, 96, 0.4)';
+      ctx.beginPath();
+      ctx.arc(history[i].x * CELL + CELL / 2, history[i].y * CELL + CELL / 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Velocity vector from car
+  if (car.vx !== 0 || car.vy !== 0) {
+    const cx = car.x * CELL + CELL / 2;
+    const cy = car.y * CELL + CELL / 2;
+    const tx = (car.x + car.vx) * CELL + CELL / 2;
+    const ty = (car.y + car.vy) * CELL + CELL / 2;
+    ctx.strokeStyle = 'rgba(100, 200, 255, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Valid moves
+  for (const m of validMoves) {
+    const isHovered = hoveredMove && hoveredMove.x === m.x && hoveredMove.y === m.y;
+    ctx.fillStyle = isHovered ? 'rgba(100, 255, 100, 0.7)' : 'rgba(100, 200, 255, 0.4)';
+    ctx.beginPath();
+    ctx.arc(m.x * CELL + CELL / 2, m.y * CELL + CELL / 2, isHovered ? 7 : 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isHovered) {
+      // Draw line from car to hovered
+      ctx.strokeStyle = 'rgba(100, 255, 100, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(car.x * CELL + CELL / 2, car.y * CELL + CELL / 2);
+      ctx.lineTo(m.x * CELL + CELL / 2, m.y * CELL + CELL / 2);
+      ctx.stroke();
+    }
+  }
+
+  // Draw car
+  const cx = car.x * CELL + CELL / 2;
+  const cy = car.y * CELL + CELL / 2;
+  ctx.fillStyle = '#e94560';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+// --- Input ---
+function canvasToGrid(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const px = (clientX - rect.left) * scaleX;
+  const py = (clientY - rect.top) * scaleY;
+  return { x: Math.floor(px / CELL), y: Math.floor(py / CELL) };
+}
+
+canvas.addEventListener('mousemove', (e) => {
+  const pos = canvasToGrid(e.clientX, e.clientY);
+  const found = validMoves.find(m => m.x === pos.x && m.y === pos.y);
+  if (found !== hoveredMove) {
+    hoveredMove = found || null;
+    render();
+  }
+});
+
+canvas.addEventListener('mouseleave', () => {
+  hoveredMove = null;
+  render();
+});
+
+canvas.addEventListener('click', (e) => {
+  if (finished) return;
+  const pos = canvasToGrid(e.clientX, e.clientY);
+  const move = validMoves.find(m => m.x === pos.x && m.y === pos.y);
+  if (move) makeMove(move);
+});
+
+// Keyboard: numpad / arrow-like for 9 directions
+document.addEventListener('keydown', (e) => {
+  if (finished) return;
+  let dvx = 0, dvy = 0;
+  switch (e.key) {
+    case '7': case 'Home': dvx = -1; dvy = -1; break;
+    case '8': case 'ArrowUp': dvx = 0; dvy = -1; break;
+    case '9': case 'PageUp': dvx = 1; dvy = -1; break;
+    case '4': case 'ArrowLeft': dvx = -1; dvy = 0; break;
+    case '5': case 'Clear': dvx = 0; dvy = 0; break;
+    case '6': case 'ArrowRight': dvx = 1; dvy = 0; break;
+    case '1': case 'End': dvx = -1; dvy = 1; break;
+    case '2': case 'ArrowDown': dvx = 0; dvy = 1; break;
+    case '3': case 'PageDown': dvx = 1; dvy = 1; break;
+    case 'z': if (e.metaKey || e.ctrlKey) { e.preventDefault(); undo(); return; } return;
+    case ' ': dvx = 0; dvy = 0; break;
+    default: return;
+  }
+  e.preventDefault();
+  const nvx = car.vx + dvx;
+  const nvy = car.vy + dvy;
+  const move = validMoves.find(m => m.vx === nvx && m.vy === nvy);
+  if (move) makeMove(move);
+});
+
+document.getElementById('btn-undo').addEventListener('click', undo);
+document.getElementById('btn-reset').addEventListener('click', initGame);
+document.getElementById('modal-btn').addEventListener('click', initGame);
+document.getElementById('track-picker').addEventListener('change', (e) => {
+  currentTrack = e.target.value;
+  initGame();
+});
+
+window.addEventListener('resize', () => { resize(); render(); });
+
+initGame();
+</script>
+</body>
+</html>
